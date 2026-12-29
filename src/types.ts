@@ -1,12 +1,14 @@
 /**
- * Type definitions for the LLM chat application.
+ * Configuration de l'agent IA personnel.
  */
 
 export interface Env {
   AI: Ai;
-  ASSETS: { fetch: (request: Request) => Promise<Response> };
+  ASSETS: {
+    fetch: (request: Request) => Promise<Response>;
+  };
   TAVILY_API_KEY: string;
-MEMORY: KVNamespace;
+  MEMORY: KVNamespace;
 }
 
 export interface ChatMessage {
