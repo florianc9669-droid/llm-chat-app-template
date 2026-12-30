@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Envoyer un fichier</title>
+<style>
+:root{color-scheme:light dark}
+body{font-family:sans-serif;max-width:32rem;margin:auto;padding:1rem}
+input,button{font-size:1rem;margin:.5rem 0;display:block}
+pre{white-space:pre-wrap}
+</style>
+</head>
+<body>
+<h1>Envoyer un fichier</h1>
+<p>PDF, Word (.docx), Excel, texte ou image. 5 Mo maximum.</p>
+<input type="file" id="file">
+<button id="send">Envoyer</button>
+<p id="status"></p>
+<h2>Mes documents</h2>
+<pre id="docs"></pre>
+<p><a href="/">Retour au chat</a></p>
+<script>
+const $ = id => document.getElementById(id);
+async function call(options) {
+  try {
+    const r = await fetch("/api/upload", options);
+    return (await r.json()).message;
+  } catch { return "Erreur de connexion."; }
+}
+const refresh = async () => { $("docs").textContent = await call(); };
+$("send").onclick = async () => {
+  const file = $("file").files[0];
+  if (!file) { $("status").textContent = "Choisissez un fichier."; return; }
+  const data = new FormData();
+  data.append("file", file);
+  $("send").disabled = true;
+  $("status").textContent = "Envoi en cours…";
+  $("status").textContent = await call({ method: "POST", body: data });
+  $("send").disabled = false;
+  refresh();
+};
+refresh();
+</script>
+</body>
+</html>
