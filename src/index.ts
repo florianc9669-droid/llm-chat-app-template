@@ -2,10 +2,29 @@
 import { Env, ChatMessage } from "./types";
 
 const MODEL_ID = "@cf/google/gemma-4-26b-a4b-it";
-const MEMORY_KEY = "personal_memory_v3";
-const OLD_MEMORY_KEY = "personal_memory_v2";
+const MEMORY_KEY = "personal_memory_v2";
 const MAX_MEMORY_LENGTH = 8000;
 const MAX_MESSAGES = 20;
+const MAX_FACTS = 100;
+
+type MemoryFact = {
+  category: string;
+  text: string;
+};
+
+type MemoryStore = {
+  facts: MemoryFact[];
+};
+
+const CATEGORIES = [
+  "profil",
+  "preferences",
+  "projets",
+  "objectifs",
+  "travail",
+  "habitudes",
+  "autre",
+];
 
 const SYSTEM_PROMPT = `
 Tu es un assistant IA personnel intelligent, autonome et évolutif.
@@ -15,7 +34,7 @@ OBJECTIFS :
 - Comprendre les demandes et proposer des solutions concrètes.
 - Expliquer simplement les manipulations techniques.
 - Exploiter les souvenirs disponibles.
-- Apprendre progressivement les préférences et objectifs.
+- Comprendre progressivement les préférences et objectifs.
 - Être honnête sur tes capacités et tes limites.
 
 RÈGLES :
@@ -27,17 +46,13 @@ RÈGLES :
 - Privilégie les réponses directement applicables.
 `;
 
-type MemoryFact = {
-  category: string;
-  text: string;
-};
-
-type MemoryStore = {
-  facts: MemoryFact[];
-};
+function emptyMemory(): MemoryStore {
+  return { facts: [] };
+}
 
 function isForgetAll(message: string): boolean {
   const text = message.toLowerCase();
+
   return [
     "oublie tout",
     "efface toute ta mémoire",
@@ -48,16 +63,18 @@ function isForgetAll(message: string): boolean {
 
 function parseMemory(raw: string): MemoryStore {
   try {
-    const parsed = JSON.parse(raw) as MemoryStore;
+    const parsed = JSON.parse(raw);
 
-    if (Array.isArray(parsed.facts)) {
+    if (parsed && Array.isArray(parsed.facts)) {
       return {
-        facts: parsed.facts.filter(
-          f =>
-            f &&
-            typeof f.category === "string" &&
-            typeof f.text === "string"
-        ),
+        facts: parsed.facts
+          .filter(
+            (fact: any) =>
+              fact &&
+              typeof fact.text === "string" &&
+              typeof fact.category === "string"
+          )
+          .slice(0, MAX_FACTS),
       };
     }
   } catch {
@@ -67,6 +84,7 @@ function parseMemory(raw: string): MemoryStore {
   return {
     facts: raw
       .split("\n")
+      .map(line => line.trim())
       .filter(Boolean)
       .map(text => ({
         category: "autre",
@@ -76,75 +94,198 @@ function parseMemory(raw: string): MemoryStore {
 }
 
 async function getMemory(env: Env): Promise<MemoryStore> {
-  if (!env.MEMORY) {
-    throw new Error("MEMORY binding missing");
-  }
-
-  let raw = await env.MEMORY.get(MEMORY_KEY);
-
-  // Migration automatique de l'ancienne mémoire.
-  if (!raw) {
-    const old = await env.MEMORY.get(OLD_MEMORY_KEY);
-
-    if (old) {
-      const migrated = parseMemory(old);
-      await env.MEMORY.put(
-        MEMORY_KEY,
-        JSON.stringify(migrated)
-      );
-      raw = JSON.stringify(migrated);
-      console.log("MEMORY MIGRATED");
+  try {
+    if (!env.MEMORY) {
+      console.error("MEMORY BINDING MISSING");
+      return emptyMemory();
     }
-  }
 
-  return raw ? parseMemory(raw) : { facts: [] };
+    const raw = await env.MEMORY.get(MEMORY_KEY);
+
+    if (!raw) {
+      console.log("MEMORY EMPTY");
+      return emptyMemory();
+    }
+
+    const memory = parseMemory(raw);
+
+    console.log("MEMORY READ OK:", memory.facts.length);
+
+    return memory;
+  } catch (error) {
+    console.error(
+      "MEMORY READ ERROR:",
+      error instanceof Error
+        ? `${error.name}: ${error.message}`
+        : String(error)
+    );
+
+    return emptyMemory();
+  }
 }
 
-async function saveMemory(
+async function putMemory(
+  env: Env,
+  memory: MemoryStore
+): Promise<boolean> {
+  try {
+    if (!env.MEMORY) {
+      console.error("MEMORY BINDING MISSING");
+      return false;
+    }
+
+    const uniqueFacts: MemoryFact[] = [];
+
+    for (const fact of memory.facts) {
+      if (
+        !fact ||
+        typeof fact.text !== "string" ||
+        typeof fact.category !== "string"
+      ) {
+        continue;
+      }
+
+      const text = fact.text.trim().slice(0, 400);
+
+      if (!text) continue;
+
+      const category = CATEGORIES.includes(fact.category)
+        ? fact.category
+        : "autre";
+
+      const duplicate = uniqueFacts.some(
+        item => item.text.toLowerCase() === text.toLowerCase()
+      );
+
+      if (!duplicate) {
+        uniqueFacts.push({ category, text });
+      }
+    }
+
+    const safeMemory: MemoryStore = {
+      facts: uniqueFacts.slice(-MAX_FACTS),
+    };
+
+    const serialized = JSON.stringify(safeMemory);
+
+    if (serialized.length > MAX_MEMORY_LENGTH) {
+      console.error("MEMORY SIZE LIMIT REACHED");
+      return false;
+    }
+
+    await env.MEMORY.put(MEMORY_KEY, serialized);
+
+    console.log("MEMORY SAVED:", safeMemory.facts.length);
+
+    return true;
+  } catch (error) {
+    console.error(
+      "MEMORY SAVE ERROR:",
+      error instanceof Error
+        ? `${error.name}: ${error.message}`
+        : String(error)
+    );
+
+    return false;
+  }
+}
+
+async function deleteMemory(env: Env): Promise<boolean> {
+  try {
+    if (!env.MEMORY) {
+      console.error("MEMORY BINDING MISSING");
+      return false;
+    }
+
+    await env.MEMORY.delete(MEMORY_KEY);
+
+    console.log("MEMORY DELETED");
+
+    return true;
+  } catch (error) {
+    console.error("MEMORY DELETE ERROR:", error);
+    return false;
+  }
+}
+
+function extractJson(text: string): any | null {
+  const cleaned = text
+    .replace(/```json/gi, "")
+    .replace(/```/g, "")
+    .trim();
+
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+
+  if (start < 0 || end <= start) {
+    return null;
+  }
+
+  try {
+    return JSON.parse(cleaned.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+}
+
+async function updateMemoryAutomatically(
   env: Env,
   message: string,
   current: MemoryStore
 ): Promise<MemoryStore> {
   try {
     const prompt = `
-Tu es le gestionnaire de mémoire d'un assistant personnel.
+Tu es le gestionnaire de mémoire personnelle d'un assistant IA.
 
-Analyse le dernier message de l'utilisateur et les souvenirs existants.
-
-SOUVENIRS ACTUELS :
+SOUVENIRS EXISTANTS :
 ${JSON.stringify(current.facts)}
 
-MESSAGE :
+NOUVEAU MESSAGE DE L'UTILISATEUR :
 ${message}
 
 MISSION :
-- Conserve les informations personnelles durables et utiles.
-- Ajoute les nouveaux faits importants.
-- Actualise les informations devenues obsolètes.
-- Supprime les faits que l'utilisateur demande explicitement d'oublier.
-- Classe les faits dans ces catégories :
-profil, préférences, projets, objectifs, travail, habitudes, autre.
-- Ne mémorise pas les questions, les simples demandes ponctuelles,
-  les informations temporaires, les secrets ou les données sensibles.
-- Ne déduis pas de faits non exprimés par l'utilisateur.
-- Ne transforme pas une hypothèse en certitude.
-- Évite les doublons.
-- Si rien n'est utile, conserve les souvenirs actuels.
 
-COMMANDES MANUELLES :
-- "Retiens que..." : mémorise le fait indiqué.
-- "Oublie que..." : retire le fait concerné.
-- "Modifie..." : actualise le souvenir concerné.
+Analyse le message et décide si la mémoire doit être modifiée.
 
-Réponds UNIQUEMENT avec un JSON valide sous cette forme :
+MÉMORISATION :
+- Retenir les informations personnelles durables et utiles.
+- Retenir les préférences, projets, objectifs, métier et habitudes.
+- Ne pas retenir les questions ordinaires.
+- Ne pas retenir les informations temporaires.
+- Ne pas retenir les secrets, mots de passe ou informations sensibles.
+- Ne jamais inventer une information.
+- Ne jamais transformer une hypothèse en fait certain.
+
+MISE À JOUR :
+- Éviter les doublons.
+- Actualiser une information si l'utilisateur la corrige.
+- Conserver les autres souvenirs.
+- Ne pas supprimer un souvenir simplement parce qu'il n'est pas mentionné.
+- Conserver les projets terminés en les identifiant comme terminés si nécessaire.
+
+COMMANDES :
+- "Retiens que..." : ajouter l'information.
+- "Souviens-toi..." : ajouter l'information.
+- "Mémorise..." : ajouter l'information.
+- "Oublie que..." : supprimer l'information concernée.
+- "Modifie..." : actualiser l'information concernée.
+
+IMPORTANT :
+Si le message ne contient aucune information utile et durable,
+retourne changed=false et conserve tous les souvenirs.
+
+CATÉGORIES AUTORISÉES :
+profil, preferences, projets, objectifs, travail, habitudes, autre.
+
+RÉPONDS UNIQUEMENT EN JSON VALIDE :
+
 {
-  "facts": [
-    {
-      "category": "profil",
-      "text": "Information à mémoriser"
-    }
-  ]
+  "changed": false,
+  "facts": []
 }
+
+Si la mémoire doit changer, utilise changed=true
+et retourne la liste complète des souvenirs à conserver.
 `;
 
     const result = await env.AI.run<typeof MODEL_ID>(
@@ -158,69 +299,60 @@ Réponds UNIQUEMENT avec un JSON valide sous cette forme :
       }
     ) as { response?: string };
 
-    if (!result.response) {
-      console.error("MEMORY AI EMPTY RESPONSE");
+    if (!result || typeof result.response !== "string") {
+      console.error("MEMORY AI INVALID RESPONSE");
       return current;
     }
 
-    const cleaned = result.response
-      .replace(/```json/gi, "")
-      .replace(/```/g, "")
-      .trim();
+    const parsed = extractJson(result.response);
 
-    const start = cleaned.indexOf("{");
-    const end = cleaned.lastIndexOf("}");
-
-    if (start < 0 || end <= start) {
-      console.error("MEMORY INVALID JSON");
+    if (
+      !parsed ||
+      typeof parsed.changed !== "boolean" ||
+      !Array.isArray(parsed.facts)
+    ) {
+      console.error("MEMORY AI INVALID JSON");
       return current;
     }
 
-    const updated = JSON.parse(
-      cleaned.slice(start, end + 1)
-    ) as MemoryStore;
-
-    if (!Array.isArray(updated.facts)) {
+    if (!parsed.changed) {
       return current;
     }
 
-    const safeFacts = updated.facts
+    const updatedFacts: MemoryFact[] = parsed.facts
       .filter(
-        f =>
-          f &&
-          typeof f.category === "string" &&
-          typeof f.text === "string" &&
-          f.text.trim().length > 0
+        (fact: any) =>
+          fact &&
+          typeof fact.text === "string" &&
+          typeof fact.category === "string"
       )
-      .slice(0, 100);
+      .map((fact: any) => ({
+        category: CATEGORIES.includes(fact.category)
+          ? fact.category
+          : "autre",
+        text: fact.text.trim().slice(0, 400),
+      }))
+      .filter((fact: MemoryFact) => fact.text.length > 0)
+      .slice(-MAX_FACTS);
 
-    const newMemory: MemoryStore = {
-      facts: safeFacts,
+    const updated: MemoryStore = {
+      facts: updatedFacts,
     };
 
-    const serialized = JSON.stringify(newMemory);
+    const saved = await putMemory(env, updated);
 
-    if (serialized.length > MAX_MEMORY_LENGTH) {
-      console.error("MEMORY LIMIT REACHED");
-      return current;
-    }
-
-    await env.MEMORY.put(MEMORY_KEY, serialized);
-
-    console.log("MEMORY UPDATED:", safeFacts.length);
-
-    return newMemory;
+    return saved ? updated : current;
 
   } catch (error) {
-    console.error("MEMORY UPDATE ERROR:", error);
+    console.error(
+      "MEMORY AI ERROR:",
+      error instanceof Error
+        ? `${error.name}: ${error.message}`
+        : String(error)
+    );
+
     return current;
   }
-}
-
-async function deleteMemory(env: Env): Promise<void> {
-  await env.MEMORY.delete(MEMORY_KEY);
-  await env.MEMORY.delete(OLD_MEMORY_KEY);
-  console.log("MEMORY DELETED");
 }
 
 function needsWebSearch(message: string): boolean {
@@ -253,6 +385,7 @@ async function searchWeb(
         include_raw_content: false,
         country: "France",
       }),
+      signal: AbortSignal.timeout(15000),
     }
   );
 
@@ -314,21 +447,20 @@ async function handleChatRequest(
       );
     }
 
-    let memory: MemoryStore = { facts: [] };
+    let memory = await getMemory(env);
 
-    try {
-      if (isForgetAll(lastUserMessage.content)) {
-        await deleteMemory(env);
-      } else {
-        memory = await getMemory(env);
-        memory = await saveMemory(
-          env,
-          lastUserMessage.content,
-          memory
-        );
+    if (isForgetAll(lastUserMessage.content)) {
+      const deleted = await deleteMemory(env);
+
+      if (deleted) {
+        memory = emptyMemory();
       }
-    } catch (error) {
-      console.error("MEMORY ERROR:", error);
+    } else {
+      memory = await updateMemoryAutomatically(
+        env,
+        lastUserMessage.content,
+        memory
+      );
     }
 
     const currentTime = new Intl.DateTimeFormat("fr-FR", {
@@ -346,8 +478,9 @@ ${currentTime}
 MÉMOIRE DE L'UTILISATEUR :
 ${JSON.stringify(memory.facts)}
 
-Utilise les souvenirs lorsqu'ils sont pertinents.
-Respecte les demandes de correction ou d'oubli.
+Utilise les souvenirs uniquement lorsqu'ils sont pertinents.
+Respecte les demandes de correction et d'oubli.
+Ne prétends jamais qu'une information est mémorisée si elle ne l'est pas.
 `;
 
     const history = messages.slice(-MAX_MESSAGES);
@@ -407,7 +540,12 @@ Utilise les informations pertinentes et fournis les URL des sources.
     });
 
   } catch (error) {
-    console.error("CHAT REQUEST FAILED:", error);
+    console.error(
+      "CHAT REQUEST FAILED:",
+      error instanceof Error
+        ? `${error.name}: ${error.message}`
+        : String(error)
+    );
 
     return Response.json(
       { error: "Impossible de traiter la demande." },
