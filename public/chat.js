@@ -1,230 +1,198 @@
-/**
- * LLM Chat App Frontend
- *
- * Handles the chat UI interactions and communication with the backend API.
- */
+/** Interface du chat, authentification et import de documents texte. */
+const loginScreen = document.getElementById("login-screen");
+const appScreen = document.getElementById("app-screen");
+const loginForm = document.getElementById("login-form");
+const passwordInput = document.getElementById("password-input");
+const loginButton = document.getElementById("login-button");
+const loginError = document.getElementById("login-error");
+const logoutButton = document.getElementById("logout-button");
 
-// DOM elements
-const chatMessages = document.getElementById("chat-messages");
-const userInput = document.getElementById("user-input");
-const sendButton = document.getElementById("send-button");
-const typingIndicator = document.getElementById("typing-indicator");
-
-// Chat state
-let chatHistory = [
-	{
-		role: "assistant",
-		content:
-			"Hello! I'm an LLM chat app powered by Cloudflare Workers AI. How can I help you today?",
-	},
-];
+let chatMessages, userInput, sendButton, typingIndicator, fileInput, uploadButton, fileStatus;
+let chatHistory = [{ role: "assistant", content: "Bonjour ! Je suis ton assistant IA. Comment puis-je t'aider ?" }];
 let isProcessing = false;
+let isUploading = false;
 
-// Auto-resize textarea as user types
-userInput.addEventListener("input", function () {
-	this.style.height = "auto";
-	this.style.height = this.scrollHeight + "px";
-});
-
-// Send message on Enter (without Shift)
-userInput.addEventListener("keydown", function (e) {
-	if (e.key === "Enter" && !e.shiftKey) {
-		e.preventDefault();
-		sendMessage();
-	}
-});
-
-// Send button click handler
-sendButton.addEventListener("click", sendMessage);
-
-/**
- * Sends a message to the chat API and processes the response
- */
-async function sendMessage() {
-	const message = userInput.value.trim();
-
-	// Don't send empty messages
-	if (message === "" || isProcessing) return;
-
-	// Disable input while processing
-	isProcessing = true;
-	userInput.disabled = true;
-	sendButton.disabled = true;
-
-	// Add user message to chat
-	addMessageToChat("user", message);
-
-	// Clear input
-	userInput.value = "";
-	userInput.style.height = "auto";
-
-	// Show typing indicator
-	typingIndicator.classList.add("visible");
-
-	// Add message to history
-	chatHistory.push({ role: "user", content: message });
-
-	try {
-		// Create new assistant response element
-		const assistantMessageEl = document.createElement("div");
-		assistantMessageEl.className = "message assistant-message";
-		assistantMessageEl.innerHTML = "<p></p>";
-		chatMessages.appendChild(assistantMessageEl);
-		const assistantTextEl = assistantMessageEl.querySelector("p");
-
-		// Scroll to bottom
-		chatMessages.scrollTop = chatMessages.scrollHeight;
-
-		// Send request to API
-		const response = await fetch("/api/chat", {
-			method: "POST",
-			headers: {
-				"Content-Type": "application/json",
-			},
-			body: JSON.stringify({
-				messages: chatHistory,
-			}),
-		});
-
-		// Handle errors
-		if (!response.ok) {
-			throw new Error("Failed to get response");
-		}
-		if (!response.body) {
-			throw new Error("Response body is null");
-		}
-
-		// Process streaming response
-		const reader = response.body.getReader();
-		const decoder = new TextDecoder();
-		let responseText = "";
-		let buffer = "";
-		const flushAssistantText = () => {
-			assistantTextEl.textContent = responseText;
-			chatMessages.scrollTop = chatMessages.scrollHeight;
-		};
-
-		let sawDone = false;
-		while (true) {
-			const { done, value } = await reader.read();
-
-			if (done) {
-				// Process any remaining complete events in buffer
-				const parsed = consumeSseEvents(buffer + "\n\n");
-				for (const data of parsed.events) {
-					if (data === "[DONE]") {
-						break;
-					}
-					try {
-						const jsonData = JSON.parse(data);
-						// Handle both Workers AI format (response) and OpenAI format (choices[0].delta.content)
-						let content = "";
-						if (
-							typeof jsonData.response === "string" &&
-							jsonData.response.length > 0
-						) {
-							content = jsonData.response;
-						} else if (jsonData.choices?.[0]?.delta?.content) {
-							content = jsonData.choices[0].delta.content;
-						}
-						if (content) {
-							responseText += content;
-							flushAssistantText();
-						}
-					} catch (e) {
-						console.error("Error parsing SSE data as JSON:", e, data);
-					}
-				}
-				break;
-			}
-
-			// Decode chunk
-			buffer += decoder.decode(value, { stream: true });
-			const parsed = consumeSseEvents(buffer);
-			buffer = parsed.buffer;
-			for (const data of parsed.events) {
-				if (data === "[DONE]") {
-					sawDone = true;
-					buffer = "";
-					break;
-				}
-				try {
-					const jsonData = JSON.parse(data);
-					// Handle both Workers AI format (response) and OpenAI format (choices[0].delta.content)
-					let content = "";
-					if (
-						typeof jsonData.response === "string" &&
-						jsonData.response.length > 0
-					) {
-						content = jsonData.response;
-					} else if (jsonData.choices?.[0]?.delta?.content) {
-						content = jsonData.choices[0].delta.content;
-					}
-					if (content) {
-						responseText += content;
-						flushAssistantText();
-					}
-				} catch (e) {
-					console.error("Error parsing SSE data as JSON:", e, data);
-				}
-			}
-			if (sawDone) {
-				break;
-			}
-		}
-
-		// Add completed response to chat history
-		if (responseText.length > 0) {
-			chatHistory.push({ role: "assistant", content: responseText });
-		}
-	} catch (error) {
-		console.error("Error:", error);
-		addMessageToChat(
-			"assistant",
-			"Sorry, there was an error processing your request.",
-		);
-	} finally {
-		// Hide typing indicator
-		typingIndicator.classList.remove("visible");
-
-		// Re-enable input
-		isProcessing = false;
-		userInput.disabled = false;
-		sendButton.disabled = false;
-		userInput.focus();
-	}
+function showApp() {
+  loginScreen.classList.add("hidden");
+  appScreen.classList.remove("hidden");
+  chatMessages = document.getElementById("chat-messages");
+  userInput = document.getElementById("user-input");
+  sendButton = document.getElementById("send-button");
+  typingIndicator = document.getElementById("typing-indicator");
+  fileInput = document.getElementById("file-input");
+  uploadButton = document.getElementById("upload-button");
+  fileStatus = document.getElementById("file-status");
+  userInput.addEventListener("input", function () {
+    this.style.height = "auto";
+    this.style.height = this.scrollHeight + "px";
+  });
+  userInput.addEventListener("keydown", function (event) {
+    if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendMessage(); }
+  });
+  sendButton.addEventListener("click", sendMessage);
+  uploadButton.addEventListener("click", uploadSelectedFile);
 }
 
-/**
- * Helper function to add message to chat
- */
-function addMessageToChat(role, content) {
-	const messageEl = document.createElement("div");
-	messageEl.className = `message ${role}-message`;
-	messageEl.innerHTML = `<p>${content}</p>`;
-	chatMessages.appendChild(messageEl);
+async function checkSession() {
+  try {
+    const response = await fetch("/api/session", { credentials: "same-origin", cache: "no-store" });
+    const result = await response.json();
+    if (result.authenticated) showApp();
+  } catch (error) {
+    loginError.textContent = "Impossible de contacter le serveur. Actualise la page.";
+  }
+}
 
-	// Scroll to bottom
-	chatMessages.scrollTop = chatMessages.scrollHeight;
+loginForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  loginButton.disabled = true;
+  loginError.textContent = "Vérification…";
+  try {
+    const response = await fetch("/api/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ password: passwordInput.value }),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || "Connexion refusée.");
+    passwordInput.value = "";
+    loginError.textContent = "";
+    showApp();
+  } catch (error) {
+    loginError.textContent = error.message || "Erreur de connexion.";
+    passwordInput.select();
+  } finally {
+    loginButton.disabled = false;
+  }
+});
+
+logoutButton.addEventListener("click", async () => {
+  try { await fetch("/api/logout", { method: "POST", credentials: "same-origin" }); }
+  finally { window.location.reload(); }
+});
+
+async function uploadSelectedFile() {
+  const file = fileInput.files && fileInput.files[0];
+  if (!file || isUploading || isProcessing) return;
+  if (!file.name.toLowerCase().endsWith(".txt")) {
+    fileStatus.textContent = "Pour le moment, sélectionne un fichier .txt.";
+    return;
+  }
+  if (file.size > 2 * 1024 * 1024) {
+    fileStatus.textContent = "Le fichier dépasse la limite de 2 Mo.";
+    return;
+  }
+  isUploading = true;
+  uploadButton.disabled = true;
+  fileStatus.textContent = "Envoi et enregistrement du document…";
+  try {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    const response = await fetch("/api/upload", { method: "POST", body: form, credentials: "same-origin" });
+    const result = await response.json().catch(() => ({}));
+    if (response.status === 401) { window.location.reload(); return; }
+    if (!response.ok) throw new Error(result.error || "L'import a échoué.");
+    fileStatus.textContent = result.message || "Document enregistré.";
+    addMessageToChat("assistant", `Document importé : ${file.name}. Tu peux maintenant me poser des questions sur son contenu.`);
+    fileInput.value = "";
+  } catch (error) {
+    fileStatus.textContent = error.message || "Erreur pendant l'import.";
+  } finally {
+    isUploading = false;
+    uploadButton.disabled = false;
+  }
+}
+
+async function sendMessage() {
+  const message = userInput.value.trim();
+  if (!message || isProcessing || isUploading) return;
+  isProcessing = true;
+  userInput.disabled = true;
+  sendButton.disabled = true;
+  addMessageToChat("user", message);
+  userInput.value = "";
+  userInput.style.height = "auto";
+  typingIndicator.classList.add("visible");
+  chatHistory.push({ role: "user", content: message });
+  try {
+    const assistantMessageEl = document.createElement("div");
+    assistantMessageEl.className = "message assistant-message";
+    const assistantTextEl = document.createElement("p");
+    assistantMessageEl.appendChild(assistantTextEl);
+    chatMessages.appendChild(assistantMessageEl);
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+    const response = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ messages: chatHistory }),
+    });
+    if (response.status === 401) { window.location.reload(); return; }
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.error || "Impossible d'obtenir une réponse du serveur.");
+    }
+    if (!response.body) throw new Error("Réponse du serveur vide.");
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let responseText = "";
+    let buffer = "";
+    let finished = false;
+    while (!finished) {
+      const { done, value } = await reader.read();
+      if (done) finished = true;
+      else buffer += decoder.decode(value, { stream: true });
+      const parsed = consumeSseEvents(buffer);
+      buffer = parsed.buffer;
+      for (const data of parsed.events) {
+        if (data === "[DONE]") { finished = true; break; }
+        try {
+          const json = JSON.parse(data);
+          const content = typeof json.response === "string" ? json.response : (json.choices?.[0]?.delta?.content || "");
+          if (content) {
+            responseText += content;
+            assistantTextEl.textContent = responseText;
+            chatMessages.scrollTop = chatMessages.scrollHeight;
+          }
+        } catch (error) { console.error("Erreur de lecture du flux :", error); }
+      }
+    }
+    if (responseText) chatHistory.push({ role: "assistant", content: responseText });
+  } catch (error) {
+    console.error(error);
+    addMessageToChat("assistant", error.message || "Une erreur est survenue.");
+  } finally {
+    typingIndicator.classList.remove("visible");
+    isProcessing = false;
+    userInput.disabled = false;
+    sendButton.disabled = false;
+    userInput.focus();
+  }
+}
+
+function addMessageToChat(role, content) {
+  const messageEl = document.createElement("div");
+  messageEl.className = `message ${role}-message`;
+  const paragraph = document.createElement("p");
+  paragraph.textContent = content;
+  messageEl.appendChild(paragraph);
+  chatMessages.appendChild(messageEl);
+  chatMessages.scrollTop = chatMessages.scrollHeight;
 }
 
 function consumeSseEvents(buffer) {
-	let normalized = buffer.replace(/\r/g, "");
-	const events = [];
-	let eventEndIndex;
-	while ((eventEndIndex = normalized.indexOf("\n\n")) !== -1) {
-		const rawEvent = normalized.slice(0, eventEndIndex);
-		normalized = normalized.slice(eventEndIndex + 2);
-
-		const lines = rawEvent.split("\n");
-		const dataLines = [];
-		for (const line of lines) {
-			if (line.startsWith("data:")) {
-				dataLines.push(line.slice("data:".length).trimStart());
-			}
-		}
-		if (dataLines.length === 0) continue;
-		events.push(dataLines.join("\n"));
-	}
-	return { events, buffer: normalized };
+  const normalized = buffer.replace(/\r/g, "");
+  const events = [];
+  let remaining = normalized;
+  let eventEndIndex;
+  while ((eventEndIndex = remaining.indexOf("\n\n")) !== -1) {
+    const rawEvent = remaining.slice(0, eventEndIndex);
+    remaining = remaining.slice(eventEndIndex + 2);
+    const dataLines = rawEvent.split("\n").filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart());
+    if (dataLines.length) events.push(dataLines.join("\n"));
+  }
+  return { events, buffer: remaining };
 }
+
+checkSession();
