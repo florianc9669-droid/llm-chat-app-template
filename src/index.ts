@@ -1,6 +1,6 @@
 // Agent IA personnel - V3
-import { Env, ChatMessage } from "./types";
-import { handleAgent, runAgentCron, Deps } from "./agent";
+import type { Env, ChatMessage } from "./types";
+import { handleAgent, runAgentCron, type Deps } from "./agent";
 
 const MODEL_ID = "@cf/google/gemma-4-26b-a4b-it";
 const MEMORY_KEY = "personal_memory_v2";
