@@ -101,10 +101,28 @@ Informations : ${(item.content ?? "").slice(0, 1000)}
 }
 
 async function getMemory(env: Env): Promise<string> {
+  if (!env.MEMORY) {
+    console.error("MEMORY BINDING MISSING");
+    return "";
+  }
+
   try {
-    return await env.MEMORY.get(MEMORY_KEY) ?? "";
+    const value = await env.MEMORY.get(MEMORY_KEY);
+
+    console.log(
+      "MEMORY READ OK:",
+      value === null ? "KEY NOT FOUND" : "KEY FOUND"
+    );
+
+    return value ?? "";
   } catch (error) {
-    console.error("MEMORY READ ERROR:", error);
+    console.error(
+      "MEMORY READ ERROR DETAILS:",
+      error instanceof Error
+        ? `${error.name}: ${error.message}`
+        : String(error)
+    );
+
     return "";
   }
 }
