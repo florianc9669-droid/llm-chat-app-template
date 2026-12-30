@@ -1,5 +1,6 @@
-// Agent IA personnel - V2.2
+// Agent IA personnel - V3
 import { Env, ChatMessage } from "./types";
+import { handleAgent, runAgentCron, Deps } from "./agent";
 
 const MODEL_ID = "@cf/google/gemma-4-26b-a4b-it";
 const MEMORY_KEY = "personal_memory_v2";
@@ -264,6 +265,18 @@ async function findFiches(env: Env, question: string): Promise<string> {
   }
 }
 
+const agentDeps = (env: Env): Deps => ({
+  ask: askModel,
+  search: searchWeb,
+  context: async () => (await readMemory(env))?.facts.map(f => f.text).join(" ; ") ?? "",
+});
+
+// Réponse directe au même format de flux que le modèle.
+const sse = (content: string) =>
+  new Response(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\ndata: [DONE]\n\n`, {
+    headers: { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache" },
+  });
+
 /* ---------- Chat ---------- */
 
 async function handleChat(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -278,6 +291,8 @@ async function handleChat(request: Request, env: Env, ctx: ExecutionContext): Pr
 
     const text = last.content.trim();
     const plain = normalize(text);
+    const agentReply = await handleAgent(env, text, agentDeps(env));
+    if (agentReply !== null) return sse(agentReply);
     const extra: string[] = [];
     const command = text.match(/^(apprends|instruis-toi sur|actualise)\s*:\s*([\s\S]+)/i);
 
@@ -362,6 +377,11 @@ export default {
 
   // Cron : apprend un sujet manquant, sinon actualise le plus ancien s'il est périmé.
   async scheduled(_event: ScheduledController, env: Env): Promise<void> {
+    try {
+      await runAgentCron(env, agentDeps(env));
+    } catch (error) {
+      console.error(`DIAGNOSTIC cron agent | ${String(error)}`);
+    }
     const index = (await readJson<FicheRef[]>(env, INDEX_KEY)) ?? [];
     const missing = SUJETS.find(s => !index.some(f => f.id === ficheId(s)));
     const oldest = [...index].sort((a, b) => a.date.localeCompare(b.date))[0];
