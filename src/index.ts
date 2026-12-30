@@ -46,9 +46,11 @@ const normalize = (s: string) =>
 
 async function readJson<T>(env: Env, key: string, fallback: T): Promise<T> {
   try {
-    return (await env.MEMORY.get<T>(key, "json")) ?? fallback;
+    const raw = await env.MEMORY.get(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
   } catch (error) {
-    console.error("KV READ ERROR:", key, error);
+    // Tout sur une seule ligne pour que la raison apparaisse dans les journaux.
+    console.error(`DIAGNOSTIC ${key} | MEMORY présent: ${!!env.MEMORY} | ${String(error)}`);
     return fallback;
   }
 }
