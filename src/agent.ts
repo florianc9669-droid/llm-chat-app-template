@@ -1,6 +1,6 @@
 // Agent de projets (V3) : planifie, exécute une tâche à la fois, garde les résultats.
 // Aucun outil d'action externe : pas d'email, d'achat ni d'exécution de code.
-import { Env } from "./types";
+import type { Env } from "./types";
 
 const KEY = "projects_v1"; // distincte de la mémoire personnelle
 const MAX_PROJECTS = 10;
@@ -131,9 +131,9 @@ export async function handleAgent(env: Env, text: string, d: Deps): Promise<stri
       return all.map(p => `- ${p.id}. ${p.nom} [${p.statut}] ${p.taches.filter(t => t.statut === "fait").length}/${p.taches.length}`).join("\n") || "Aucun projet.";
     }
 
-    const m = text.match(/^(projet|compte rendu|continue|fait|info|pause|reprendre|résultat|resultat|supprimer projet|confirmer suppression projet)\s+(\d+)(?:\s+(\d+))?\s*(?::\s*([\s\S]+))?$/i);
+    const m = text.replace(/[\s.!?]+$/, "").match(/^(projet|compte[- ]rendu|continue|fait|info|pause|reprendre|résultat|resultat|supprimer projet|confirmer suppression projet)\s+(\d+)(?:\s+(\d+))?\s*(?::\s*([\s\S]+))?$/i);
     if (!m) return null;
-    const cmd = m[1].toLowerCase();
+    const cmd = m[1].toLowerCase().replace("-", " ");
     const all = await load(env);
     const p = all.find(x => x.id === Number(m[2]));
     if (!p) return "Projet introuvable. Écrivez « projets ».";
