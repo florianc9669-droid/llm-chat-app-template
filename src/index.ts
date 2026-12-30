@@ -138,6 +138,8 @@ async function saveMemory(env: Env, message: string): Promise<void> {
     );
 
     console.log("MEMORY SAVED");
+    console.log("MEMORY KEY:", MEMORY_KEY);
+console.log("MEMORY BINDING:", !!env.MEMORY);
   } catch (error) {
     console.error("MEMORY SAVE ERROR:", error);
   }
