@@ -4,6 +4,7 @@ import { handleAgent, runAgentCron, type Deps } from "./agent";
 import { handleUpload, handleDocCommand, findDocument, analyseDocument } from "./documents";
 import { calcul } from "./calculs";
 import { handleTableau, step, type NightDeps } from "./tableau";
+import { handleVeilleCommand, runVeille } from "./veille";
 
 const MODEL_ID = "@cf/google/gemma-4-26b-a4b-it";
 const MEMORY_KEY = "personal_memory_v2";
@@ -299,6 +300,8 @@ async function handleChat(request: Request, env: Env, ctx: ExecutionContext): Pr
 
     const text = last.content.trim();
     const plain = normalize(text);
+    const veilleReply = await handleVeilleCommand(env, text);
+    if (veilleReply !== null) return sse(veilleReply);
     const agentReply = await handleAgent(env, text, agentDeps(env));
     if (agentReply !== null) return sse(agentReply);
     const docReply = await handleDocCommand(env, text);
@@ -452,7 +455,28 @@ export default {
     return handleChat(request, env, ctx);
   },
 
-  async scheduled(_event: ScheduledController, env: Env): Promise<void> {
-    await step(env, nightDeps(env));
+  async scheduled(event: ScheduledController, env: Env): Promise<void> {
+    // Cloudflare Cron fonctionne en UTC : deux déclenchements couvrent été/hiver.
+    // On utilise l'heure planifiée, pas l'heure d'exécution éventuellement retardée.
+    const scheduledAt = new Date(event.scheduledTime);
+    const parisHour = Number(new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Europe/Paris",
+      hour: "2-digit",
+      hourCycle: "h23",
+    }).format(scheduledAt));
+    if (parisHour !== 6) return;
+
+    // Les deux tâches sont isolées : un échec ne bloque pas l'autre.
+    try {
+      await step(env, nightDeps(env));
+    } catch (error) {
+      console.error(`DIAGNOSTIC travail nocturne | ${String(error)}`);
+    }
+
+    try {
+      await runVeille(env, { ask: askModel, search: searchWeb });
+    } catch (error) {
+      console.error(`DIAGNOSTIC veille CVC | ${String(error)}`);
+    }
   },
 } satisfies ExportedHandler<Env>;
