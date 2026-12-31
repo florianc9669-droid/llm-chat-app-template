@@ -30,6 +30,11 @@ const SUJETS = [
   "Dimensionnement climatisation bilan des apports",
   "Vase d'expansion et équilibrage des réseaux de chauffage",
   "RE2020 exigences chauffage ventilation",
+  "Dimensionnement réseau aéraulique pertes de charge gaines",
+  "Plancher chauffant calcul de puissance et pas de pose",
+  "Production ECS collective et prévention des légionelles",
+  "Ventilation des locaux tertiaires débits réglementaires",
+  "Fluides frigorigènes réglementation F-Gas pompes à chaleur",
 ];
 
 const CATEGORIES = ["profil", "preferences", "projets", "objectifs", "travail", "habitudes", "autre"];
@@ -405,11 +410,30 @@ function checkAccess(request: Request, env: Env): Response | null {
 const nightDeps = (env: Env): NightDeps => ({
   ask: askModel,
   agent: () => runAgentCron(env, agentDeps(env)),
+  // Liste d'abord, puis sujets choisis par l'agent, puis mise à jour des fiches anciennes.
   learn: async () => {
     const index = (await readJson<FicheRef[]>(env, INDEX_KEY)) ?? [];
-    const sujet = SUJETS.find(x => !index.some(f => f.id === ficheId(x)));
-    if (!sujet) return null;
-    await learn(env, sujet);
+    const known = (s: string) => index.some(f => f.id === ficheId(s));
+    let sujet = SUJETS.find(s => !known(s));
+
+    if (!sujet && index.length < LIMITS.fiches) {
+      const profil = (await readMemory(env))?.facts.map(f => f.text).join(" ; ") ?? "";
+      const answer = await askModel(env, `Tu enrichis la base de connaissances d'un ingénieur CVC en France.
+Son profil et ses projets : ${profil.slice(0, 2000)}
+Sujets déjà étudiés : ${index.map(f => f.titre).join(" ; ")}
+Propose UN nouveau sujet technique CVC, différent des précédents et utile pour lui. N'inclus aucun nom de personne, de client ou d'adresse. Réponds uniquement avec le titre.`);
+      const titre = (answer.trim().split("\n")[0] ?? "").replace(/["*#]/g, "").trim().slice(0, 150);
+      if (titre.length > 10 && !known(titre)) sujet = titre;
+    }
+
+    let force = false;
+    if (!sujet) {
+      const oldest = [...index].sort((x, y) => x.date.localeCompare(y.date))[0];
+      if (!oldest || isFresh(oldest.date)) return null;
+      sujet = oldest.titre;
+      force = true;
+    }
+    await learn(env, sujet, force);
     return "Fiche apprise : " + sujet;
   },
 });
