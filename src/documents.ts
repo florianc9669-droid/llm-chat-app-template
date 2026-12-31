@@ -4,9 +4,9 @@ import type { Env } from "./types";
 const INDEX_KEY = "docs_index_v1";
 const MAX_DOCS = 20;
 const MAX_BYTES = 5 * 1024 * 1024;
-const MAX_STORED = 500000; // caractères conservés par document
+const MAX_STORED = 1000000; // caractères conservés par document
 const CHUNK = 3000; // taille d'un passage
-const PASSAGES = 8; // passages envoyés par question
+const PASSAGES = 40; // passages envoyés par question
 const BLOCK = 60000; // taille d'un bloc pour l'analyse complète
 
 type DocRef = { id: number; nom: string; date: string; tronque: boolean };
@@ -33,7 +33,7 @@ export async function handleUpload(request: Request, env: Env): Promise<Response
     if (index.length >= MAX_DOCS) return reply("20 documents maximum : supprimez-en un.", 409);
 
     let text: string;
-    if (/\.(txt|md|json|ts|js|ps1|log)$/i.test(file.name)) {
+    if (/\.(txt|md|json|ts|js|ps1|psm1|psd1|py|csv|html|css|log)$/i.test(file.name)) {
       text = await file.text();
     } else {
       const result = (await env.AI.toMarkdown({ name: file.name, blob: file })) as any;
@@ -57,6 +57,25 @@ export async function handleUpload(request: Request, env: Env): Promise<Response
 export async function handleDocCommand(env: Env, text: string): Promise<string | null> {
   const command = text.replace(/[\s.!?]+$/, "");
   if (/^documents$/i.test(command)) return list(await loadIndex(env));
+
+  const ref = command.match(/^r[ée]f[ée]rence document (\d+)$/i);
+  if (ref) {
+    const chosen = (await loadIndex(env)).find(d => d.id === Number(ref[1]));
+    const source = chosen && (await env.MEMORY.get(`doc:${chosen.id}`));
+    if (!chosen || !source) return "Document introuvable. Écrivez « documents ».";
+    await env.MEMORY.put("ref_doc_v1", String(chosen.id));
+    // Un logiciel n'a pas à passer par la lecture de nuit des CCTP.
+    await env.MEMORY.put(`doc:${chosen.id}:rapport`, JSON.stringify({ blocs: 0, fait: 0, items: [] }));
+    const found = functions(source);
+    return `« ${chosen.nom} » est maintenant votre logiciel de référence : ${source.split("\n").length} lignes lues, ${found.length} fonctions repérées.${chosen.tronque ? "\n⚠️ Le fichier a été coupé : la fin manque." : ""}`;
+  }
+
+  if (/^fonctions$/i.test(command)) {
+    const id = await env.MEMORY.get("ref_doc_v1");
+    const source = id && (await env.MEMORY.get(`doc:${id}`));
+    if (!source) return "Aucun logiciel de référence. Écrivez « référence document N ».";
+    return functions(source).map(x => `- ${x.name} (ligne ${x.line})`).join("\n") || "Aucune fonction repérée.";
+  }
 
   const m = command.match(/^(supprimer|confirmer suppression) document (\d+)$/i);
   if (!m) return null;
@@ -93,9 +112,58 @@ function select(texte: string, question: string): string {
   return keep.map(i => `[Passage ${i + 1}/${parts.length}]\n${parts[i]}`).join("\n\n");
 }
 
+type Fn = { name: string; line: number; body: string };
+
+// Découpe un script aux déclarations de fonctions (PowerShell, JavaScript, Python).
+function functions(source: string): Fn[] {
+  const lines = source.split("\n");
+  const starts: { name: string; i: number }[] = [];
+  lines.forEach((l, i) => {
+    const m = l.match(/^\s*(?:export\s+)?(?:async\s+)?(?:function|filter|def)\s+([\w:-]+)/i);
+    if (m) starts.push({ name: m[1], i });
+  });
+  return starts.map((x, k) => ({ name: x.name, line: x.i + 1, body: lines.slice(x.i, starts[k + 1]?.i ?? lines.length).join("\n") }));
+}
+
+async function findSoftware(env: Env, recent: string[]): Promise<string> {
+  const id = await env.MEMORY.get("ref_doc_v1");
+  if (!id) return "";
+  const question = plain(recent.join(" "));
+  if (/\b(document|fichier)\s*\d/.test(question)) return "";
+  const source = await env.MEMORY.get(`doc:${id}`);
+  if (!source) return "";
+  const all = functions(source);
+  const named = all.filter(x => question.includes(plain(x.name)));
+  if (!named.length && !/\b(logiciel|script|code|fonction|powershell)/.test(question)) return "";
+
+  const words = question.split(/[^a-z0-9]+/).filter(w => w.length >= 4 && !["logiciel", "script", "code", "fonction", "powershell", "dans", "pour", "avec"].includes(w));
+  const related = all
+    .filter(x => !named.includes(x))
+    .map(x => ({ x, score: words.reduce((t, w) => t + (plain(x.name).includes(w) ? 5 : 0) + (plain(x.body).includes(w) ? 1 : 0), 0) }))
+    .filter(r => r.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .map(r => r.x);
+
+  let code = "";
+  for (const x of [...named, ...related]) {
+    const piece = `\n### ${x.name} (ligne ${x.line})\n${x.body.slice(0, 20000)}${x.body.length > 20000 ? "\n[fonction coupée]" : ""}`;
+    if (code.length + piece.length <= 60000) code += piece;
+  }
+  const map = all.map(x => `${x.name} (l. ${x.line})`).join(", ").slice(0, 15000);
+  const notes = ((await env.MEMORY.get(`doc:${id}:notes`)) ?? "").slice(0, 8000);
+
+  return `LOGICIEL CVC DE L'UTILISATEUR. ${GUARD}
+Appuie-toi sur ce code réel, cite les fonctions et les lignes, et n'invente aucune fonction. Tu ne vois que certaines fonctions : ne conclus pas qu'une chose est absente.
+Fonctions existantes : ${map || "aucune repérée"}
+${notes ? "Notes de lecture :\n" + notes : ""}
+${code || "\n" + select(source, question)}`;
+}
+
 // recent : les derniers messages de l'utilisateur, du plus ancien au plus récent.
 export async function findDocument(env: Env, recent: string[]): Promise<string> {
   try {
+    const software = await findSoftware(env, recent);
+    if (software) return software;
     const index = await loadIndex(env);
     let doc: DocRef | undefined;
     for (const message of [...recent].reverse()) {
