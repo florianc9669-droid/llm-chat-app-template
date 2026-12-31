@@ -2,195 +2,167 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<title>Mon assistant</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mon agent IA</title>
 <style>
-:root{color-scheme:light dark;--bg:#f4f6f9;--card:#fff;--text:#172033;--soft:#64748b;--line:#e2e8f0;--accent:#2563eb}
-@media (prefers-color-scheme:dark){:root{--bg:#0f141c;--card:#1a2230;--text:#e8edf5;--soft:#94a3b8;--line:#2b3648;--accent:#3b82f6}}
 *{box-sizing:border-box;margin:0}
-body{font-family:system-ui,sans-serif;background:var(--bg);color:var(--text);height:100vh;height:100dvh;display:flex;flex-direction:column}
-header,#chat,#composer{width:100%;max-width:820px;margin:0 auto;padding:12px 16px}
-header{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line)}
-h1{font-size:1.1rem}
-#chat{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:12px}
-.msg{max-width:88%;padding:10px 14px;border-radius:16px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
-.assistant{background:var(--card);border:1px solid var(--line);align-self:flex-start;border-bottom-left-radius:4px}
-.user{background:var(--accent);color:#fff;align-self:flex-end;border-bottom-right-radius:4px}
-a{color:var(--accent)} .user a{color:#fff}
-#status{font-size:.85rem;color:var(--soft);min-height:1.3em;padding:0 4px 4px}
-.box{display:flex;gap:6px;align-items:flex-end;background:var(--card);border:1px solid var(--line);border-radius:24px;padding:6px}
-textarea{flex:1;min-width:0;border:0;outline:0;background:transparent;color:inherit;font:inherit;resize:none;max-height:140px;padding:8px}
-button{border:0;border-radius:20px;min-width:40px;height:40px;background:transparent;color:inherit;font-size:1.15rem;cursor:pointer}
-button:disabled{opacity:.4}
-#send{background:var(--accent);color:#fff}
-#mic.on{background:#dc2626;color:#fff}
-#reset{font-size:.9rem;padding:0 12px;border:1px solid var(--line)}
+body{font-family:system-ui,sans-serif;background:#0b1e39;color:#f5f1e6;display:flex;min-height:100vh}
+nav{width:190px;background:#09172d;padding:14px 8px;flex:none}
+nav h1{color:#d4af37;font-size:1rem;margin:0 6px 14px}
+nav button{display:flex;justify-content:space-between;width:100%;border:0;text-align:left}
+main{flex:1;min-width:0;padding:16px;max-width:900px}
+button,input,textarea,.btn{font:inherit;color:inherit;background:transparent;border:1px solid #d4af37;border-radius:10px;padding:10px 12px}
+nav button.on,.card{background:#142a4c}
+.primary{background:#d4af37;color:#0b1e39;font-weight:700}
+.danger{border-color:#f08a5d;color:#f08a5d}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:10px}
+.card{border-radius:12px;padding:14px;margin-bottom:10px;overflow-wrap:anywhere;white-space:pre-wrap}
+.grid .card{margin:0}.big{display:block;font-size:1.8rem;font-weight:700}
+.bars{display:flex;align-items:flex-end;gap:8px;height:150px;white-space:normal}
+.bars div{flex:1;text-align:center;font-size:.75rem}.bars i{display:block;background:#d4af37;border-radius:4px 4px 0 0}
+#donut{width:130px;height:130px;border-radius:50%;margin:8px auto;mask:radial-gradient(circle,#0000 55%,#000 56%)}
+textarea{flex:1;min-width:0}a{color:#d4af37}
+@media(max-width:600px){body{display:block}nav{width:auto;display:flex;overflow-x:auto;gap:4px}nav h1{display:none}nav button{width:auto;white-space:nowrap;gap:6px}}
 </style>
 </head>
 <body>
-<header><h1>Mon assistant</h1><button id="reset" type="button">Nouvelle discussion</button></header>
-<main id="chat" aria-live="polite"></main>
-<div id="composer">
-  <div id="status" role="status"></div>
-  <div class="box">
-    <button id="attach" type="button" aria-label="Envoyer un fichier">📎</button>
-    <textarea id="user-input" rows="1" placeholder="Écrivez votre message…"></textarea>
-    <button id="mic" type="button" aria-label="Dicter">🎤</button>
-    <button id="send" type="button" aria-label="Envoyer">➤</button>
+<nav id="nav"><h1>Mon agent IA</h1></nav>
+<main>
+  <div class="row">
+    <button class="primary" id="import">Importer un fichier</button>
+    <button id="run">Travailler maintenant</button>
+    <button class="danger" id="stop">Arrêt d'urgence</button>
   </div>
   <input type="file" id="file" hidden>
-</div>
+  <p id="status" role="status"></p>
+  <div id="view"></div>
+  <div id="talk" hidden>
+    <div id="log"></div>
+    <div class="row"><textarea id="q" rows="2" placeholder="Votre message, « objectif : … », « calcul »"></textarea><button id="mic">🎤</button><button class="primary" id="send">Envoyer</button></div>
+  </div>
+</main>
 <script>
 const $ = id => document.getElementById(id);
-const chat = $("chat"), input = $("user-input"), send = $("send"), status = $("status");
-let history = [], busy = false, rec = null;
-try { history = JSON.parse(sessionStorage.getItem("chat")) || []; } catch {}
-const keep = () => { try { sessionStorage.setItem("chat", JSON.stringify(history.slice(-20))); } catch {} };
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+const TABS = ["Vue d'ensemble", "Discussion", "Missions", "Documents", "Connaissances", "À valider", "Erreurs"];
+let tab = TABS[0], data = null, history = [];
 
-// Affiche le gras et les liens sans jamais interpréter de HTML.
-function render(el, text) {
-  el.textContent = "";
-  for (const part of text.split(/(\*\*[^*\n]+\*\*|https?:\/\/[^\s)\]]+)/)) {
-    let node = document.createTextNode(part);
-    if (/^\*\*.+\*\*$/.test(part)) {
-      node = document.createElement("strong");
-      node.textContent = part.slice(2, -2);
-    } else if (/^https?:\/\//.test(part)) {
-      node = document.createElement("a");
-      node.href = node.textContent = part;
-      node.target = "_blank";
-      node.rel = "noopener";
-    }
-    el.append(node);
+async function api(url, options) {
+  const r = await fetch(url, options);
+  if (r.status === 401) { location.href = "/api/login"; throw new Error("Connexion"); }
+  return r;
+}
+async function load() {
+  try { data = await (await api("/api/tableau")).json(); draw(); }
+  catch (e) { $("status").textContent = "Chargement impossible : " + e.message; }
+}
+const waiting = () => data.missions.flatMap(p => p.taches.filter(t => t.type === "humain" && t.statut === "a_faire").map(t => `Mission ${p.id}, tâche ${t.id} : ${t.titre}\nDans Discussion : fait ${p.id} ${t.id} : votre résultat`))
+  .concat(data.documents.filter(d => d.aVerifier).map(d => `${d.nom} : ${d.aVerifier} informations à vérifier (voir Documents)`));
+const night = t => new Date(Date.parse(t) - 43200000).toISOString().slice(0, 10);
+const dur = ms => ms < 60000 ? Math.round(ms / 1000) + " s" : Math.round(ms / 60000) + " min";
+
+function draw() {
+  $("stop").textContent = data.stop ? "Reprendre le travail" : "Arrêt d'urgence";
+  const errors = data.journal.filter(e => e.erreur);
+  const counts = { Missions: data.missions.length, Documents: data.documents.length, Connaissances: data.connaissances.length, "À valider": waiting().length, Erreurs: errors.length };
+  document.querySelectorAll("nav button").forEach(b => b.remove());
+  TABS.forEach(name => {
+    const b = el("button", null, name === tab ? "on" : "");
+    b.append(el("span", name), el("span", counts[name] ?? ""));
+    b.onclick = () => { tab = name; draw(); };
+    $("nav").append(b);
+  });
+  $("talk").hidden = tab !== "Discussion";
+  const view = $("view"); view.textContent = "";
+  const card = text => { const c = el("div", text, "card"); view.append(c); return c; };
+  if (tab === "Vue d'ensemble") overview(view, card);
+  if (tab === "Missions") data.missions.forEach(p => card(`${p.id}. ${p.nom} [${p.statut}]\n` + p.taches.map(t => (t.statut === "fait" ? "✅ " : "⬜ ") + t.titre).join("\n")));
+  if (tab === "Documents") data.documents.forEach(d => {
+    const c = card(`${d.id}. ${d.nom}\nLu : ${d.fait}/${d.blocs || "?"} parties · ${d.verifies} vérifiées · ${d.aVerifier} à vérifier${d.tronque ? "\n⚠️ Document trop long : la fin n'a pas été lue." : ""}\n`);
+    if (d.fait) { const a = el("a", "Télécharger le tableau Excel (CSV)"); a.href = "/api/tableau?csv=" + d.id; c.append(a); }
+  });
+  if (tab === "Connaissances") data.connaissances.forEach(f => card(`${f.titre}\n${f.date}`));
+  if (tab === "À valider") waiting().forEach(card);
+  if (tab === "Erreurs") errors.slice().reverse().forEach(e => card(`${new Date(e.t).toLocaleString("fr-FR")}\n${e.label}`));
+  if (tab !== "Discussion" && !view.children.length) card("Rien pour le moment.");
+}
+
+function overview(view, card) {
+  const days = [...Array(7)].map((_, i) => night(Date.now() ? new Date(Date.now() - (6 - i) * 86400000).toISOString() : ""));
+  const total = list => list.reduce((s, e) => s + e.ms, 0);
+  const per = days.map(d => total(data.journal.filter(e => night(e.t) === d)));
+  const grid = el("div", null, "grid"); view.append(grid);
+  [["Travail cette nuit", dur(per[6])], ["Travail sur 7 nuits", dur(per.reduce((a, b) => a + b))], ["Actions cette nuit", data.journal.filter(e => night(e.t) === days[6]).length], ["En attente de toi", waiting().length]].forEach(([l, v]) => {
+    const c = el("div", l, "card"); c.append(el("span", v, "big")); grid.append(c);
+  });
+  const bars = card(""); bars.classList.add("bars");
+  per.forEach((ms, i) => { const col = el("div", dur(ms)), bar = el("i"); bar.style.height = (100 * ms / Math.max(...per, 1)) + "px"; col.append(bar, el("span", days[i].slice(8))); bars.append(col); });
+  const week = data.journal.filter(e => days.includes(night(e.t)));
+  const colors = { "Recherche": "#d4af37", "Lecture de documents": "#7eb0ff", "Missions": "#d9602b" };
+  let angle = 0; const parts = [], legend = [];
+  for (const [type, color] of Object.entries(colors)) {
+    const share = total(week.filter(e => e.type === type)) / (total(week) || 1);
+    parts.push(`${color} ${angle}turn ${angle += share}turn`); legend.push(`${type} ${Math.round(share * 100)} %`);
   }
+  const c = card(legend.join("\n")), donut = el("div"); donut.id = "donut"; donut.style.background = `conic-gradient(${parts})`; c.prepend(donut);
+  card("Journal\n" + (data.journal.slice(-8).reverse().map(e => `${new Date(e.t).toLocaleString("fr-FR")} · ${e.label} (${dur(e.ms)})`).join("\n") || "Aucune activité."));
 }
 
-function bubble(role, text) {
-  const el = document.createElement("div");
-  el.className = "msg " + role;
-  render(el, text);
-  chat.append(el);
-  chat.scrollTop = chat.scrollHeight;
-  return el;
-}
-
-function start() {
-  chat.textContent = "";
-  bubble("assistant", "Bonjour ! Comment puis-je vous aider ?");
-  history.forEach(m => bubble(m.role, m.content));
-}
-
-function resize() {
-  input.style.height = "auto";
-  input.style.height = input.scrollHeight + "px";
-}
-
-const login = "Connexion nécessaire : ouvrez " + location.origin + "/api/login";
-
-async function sendMessage() {
-  const text = input.value.trim();
-  if (!text || busy) return;
-  if (rec) rec.abort();
-  busy = send.disabled = true;
-  input.value = ""; resize();
-  history.push({ role: "user", content: text });
-  bubble("user", text);
-  const answer = bubble("assistant", "…");
-  let full = "";
+async function action(name) {
+  $("status").textContent = "En cours…";
   try {
-    const r = await fetch("/api/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ messages: history.slice(-20) })
-    });
-    if (r.status === 401) throw new Error(login);
-    if (!r.ok) throw new Error("Erreur " + r.status);
-    const reader = r.body.getReader(), decoder = new TextDecoder();
-    let buffer = "";
-    while (true) {
-      const { done, value } = await reader.read();
-      buffer += done ? "\n" : decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop();
-      for (const line of lines) {
-        if (!line.startsWith("data:")) continue;
-        try {
-          const data = JSON.parse(line.slice(5));
-          const piece = data.choices?.[0]?.delta?.content ?? data.response;
-          if (!piece) continue;
-          const atBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 60;
-          full += piece;
-          render(answer, full);
-          if (atBottom) chat.scrollTop = chat.scrollHeight;
-        } catch {} // [DONE] ou ligne non JSON
-      }
-      if (done) break;
-    }
-    if (!full) throw new Error("Réponse vide, réessayez.");
-    history.push({ role: "assistant", content: full });
-    keep();
-  } catch (error) {
-    render(answer, (full ? full + "\n\n" : "") + "⚠️ " + error.message);
-    history.pop();
-    input.value = text; resize();
-  }
-  busy = send.disabled = false;
+    const r = await api("/api/tableau", { method: "POST", body: JSON.stringify({ action: name }) });
+    $("status").textContent = (await r.json()).message;
+  } catch (e) { $("status").textContent = "Échec : " + e.message; }
+  load();
 }
-
-send.onclick = sendMessage;
-input.oninput = resize;
-input.onkeydown = e => {
-  // Sur téléphone, Entrée va à la ligne.
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(pointer:fine)").matches) {
-    e.preventDefault();
-    sendMessage();
-  }
-};
-$("reset").onclick = () => {
-  if (busy) return;
-  history = []; keep(); start(); status.textContent = "";
-};
-
-$("attach").onclick = () => $("file").click();
+$("run").onclick = () => action("step");
+$("stop").onclick = () => action(data?.stop ? "start" : "stop");
+$("import").onclick = () => $("file").click();
 $("file").onchange = async () => {
-  const file = $("file").files[0];
-  if (!file) return;
-  $("attach").disabled = true;
-  status.textContent = "Envoi de " + file.name + "…";
+  const body = new FormData(); body.append("file", $("file").files[0]);
+  $("status").textContent = "Envoi en cours…";
+  try { $("status").textContent = (await (await api("/api/upload", { method: "POST", body })).json()).message; }
+  catch (e) { $("status").textContent = "Envoi impossible : " + e.message; }
+  $("file").value = ""; load();
+};
+
+$("send").onclick = async () => {
+  const text = $("q").value.trim();
+  if (!text) return;
+  $("q").value = ""; $("send").disabled = true;
+  history.push({ role: "user", content: text });
+  $("log").append(el("div", "Vous : " + text, "card"));
+  const out = el("div", "…", "card"); $("log").append(out);
+  let full = "", buffer = "";
   try {
-    const data = new FormData();
-    data.append("file", file);
-    const r = await fetch("/api/upload", { method: "POST", body: data });
-    status.textContent = r.status === 401 ? login : (await r.json()).message;
-  } catch (error) {
-    status.textContent = "Envoi impossible : " + error.message;
-  }
-  $("attach").disabled = false;
-  $("file").value = "";
+    const r = await api("/api/chat", { method: "POST", body: JSON.stringify({ messages: history.slice(-20) }) });
+    const reader = r.body.getReader(), decoder = new TextDecoder();
+    for (let done = false; !done;) {
+      const chunk = await reader.read(); done = chunk.done;
+      buffer += done ? "\n" : decoder.decode(chunk.value, { stream: true });
+      const lines = buffer.split("\n"); buffer = lines.pop();
+      for (const line of lines) try {
+        const j = JSON.parse(line.replace(/^data:/, ""));
+        full += j.choices?.[0]?.delta?.content ?? j.response ?? "";
+        out.textContent = full || "…";
+      } catch {}
+    }
+    if (!full) throw new Error("réponse vide");
+    history.push({ role: "assistant", content: full });
+  } catch (e) { out.textContent = "⚠️ " + e.message; history.pop(); $("q").value = text; }
+  $("send").disabled = false; load();
 };
-
-const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 $("mic").onclick = () => {
-  if (rec) return rec.stop();
-  if (!Recognition) { status.textContent = "Dictée non disponible : utilisez Chrome."; return; }
-  const before = input.value ? input.value.trim() + " " : "";
-  rec = new Recognition();
-  rec.lang = "fr-FR";
-  rec.interimResults = true;
-  rec.onresult = e => {
-    input.value = before + Array.from(e.results, x => x[0].transcript).join("");
-    resize();
-  };
-  rec.onerror = e => {
-    if (e.error !== "aborted") status.textContent = e.error === "not-allowed" ? "Autorisez le micro pour ce site." : "Erreur micro : " + e.error;
-  };
-  rec.onend = () => { rec = null; $("mic").classList.remove("on"); };
+  const R = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!R) { $("status").textContent = "Dictée : utilisez Chrome."; return; }
+  const rec = new R(); rec.lang = "fr-FR";
+  rec.onresult = e => { $("q").value = ($("q").value + " " + e.results[0][0].transcript).trim(); };
+  rec.onerror = e => { $("status").textContent = "Micro : " + e.error; };
   rec.start();
-  $("mic").classList.add("on");
-  status.textContent = "Parlez, relisez, puis envoyez.";
 };
-
-start();
+load();
 </script>
 </body>
 </html>
