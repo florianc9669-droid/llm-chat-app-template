@@ -1,7 +1,9 @@
 // Agent IA personnel - V3
 import type { Env, ChatMessage } from "./types";
 import { handleAgent, runAgentCron, type Deps } from "./agent";
-import { handleUpload, handleDocCommand, findDocument } from "./documents";
+import { handleUpload, handleDocCommand, findDocument, analyseDocument } from "./documents";
+import { calcul } from "./calculs";
+import { handleTableau, step, type NightDeps } from "./tableau";
 
 const MODEL_ID = "@cf/google/gemma-4-26b-a4b-it";
 const MEMORY_KEY = "personal_memory_v2";
@@ -296,6 +298,9 @@ async function handleChat(request: Request, env: Env, ctx: ExecutionContext): Pr
     if (agentReply !== null) return sse(agentReply);
     const docReply = await handleDocCommand(env, text);
     if (docReply !== null) return sse(docReply);
+    const calcReply = calcul(text);
+    if (calcReply !== null) return sse(calcReply);
+    const think = /^r[ée]fl[ée]chis\s*:/i.test(text);
     const extra: string[] = [];
     const command = text.match(/^(apprends|instruis-toi sur|actualise)\s*:\s*([\s\S]+)/i);
 
@@ -327,7 +332,7 @@ async function handleChat(request: Request, env: Env, ctx: ExecutionContext): Pr
         else if (personal) ctx.waitUntil(updateMemory(env, text));
       }
 
-      const doc = await findDocument(env, messages.filter(m => m.role === "user").slice(-3).map(m => m.content));
+      const doc = (await analyseDocument(env, text, askModel)) ?? await findDocument(env, messages.filter(m => m.role === "user").slice(-3).map(m => m.content));
       if (doc) extra.push(doc);
 
       const fiches = await findFiches(env, text);
@@ -357,10 +362,10 @@ async function handleChat(request: Request, env: Env, ctx: ExecutionContext): Pr
 
     const stream = await env.AI.run(MODEL_ID, {
       messages: [{ role: "system", content: system }, ...messages],
-      max_tokens: 2500,
+      max_tokens: think ? 8000 : 2500,
       temperature: 0.3,
       stream: true,
-      chat_template_kwargs: { enable_thinking: false },
+      chat_template_kwargs: { enable_thinking: think },
     } as any);
 
     return new Response(stream as any, {
@@ -372,27 +377,58 @@ async function handleChat(request: Request, env: Env, ctx: ExecutionContext): Pr
   }
 }
 
+// Mot de passe (secret APP_PASSWORD). Sans secret, tout l'accès à /api/ est refusé.
+function checkAccess(request: Request, env: Env): Response | null {
+  const url = new URL(request.url);
+  const origin = request.headers.get("Origin");
+  if (origin && origin !== url.origin) return new Response("Origine refusée", { status: 403 });
+
+  const password = (env as Env & { APP_PASSWORD?: string }).APP_PASSWORD;
+  if (!password) return new Response("Secret APP_PASSWORD à créer dans Cloudflare.", { status: 503 });
+
+  const header = request.headers.get("Authorization") ?? "";
+  if (header.startsWith("Basic ")) {
+    try {
+      const bytes = Uint8Array.from(atob(header.slice(6)), c => c.charCodeAt(0));
+      const decoded = new TextDecoder().decode(bytes);
+      if (decoded.slice(decoded.indexOf(":") + 1) === password) return null;
+    } catch {
+      // En-tête illisible : on refuse.
+    }
+  }
+  return new Response("Mot de passe requis", {
+    status: 401,
+    headers: { "WWW-Authenticate": 'Basic realm="Mon assistant", charset="UTF-8"' },
+  });
+}
+
+const nightDeps = (env: Env): NightDeps => ({
+  ask: askModel,
+  agent: () => runAgentCron(env, agentDeps(env)),
+  learn: async () => {
+    const index = (await readJson<FicheRef[]>(env, INDEX_KEY)) ?? [];
+    const sujet = SUJETS.find(x => !index.some(f => f.id === ficheId(x)));
+    if (!sujet) return null;
+    await learn(env, sujet);
+    return "Fiche apprise : " + sujet;
+  },
+});
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
+    const denied = checkAccess(request, env);
+    if (denied) return denied;
+    if (url.pathname === "/api/login") return Response.redirect(`${url.origin}/`, 302);
+    if (url.pathname === "/api/tableau") return handleTableau(request, env, nightDeps(env));
     if (url.pathname === "/api/upload") return handleUpload(request, env);
     if (url.pathname !== "/api/chat") return new Response("Not found", { status: 404 });
     if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
     return handleChat(request, env, ctx);
   },
 
-  // Cron : apprend un sujet manquant, sinon actualise le plus ancien s'il est périmé.
   async scheduled(_event: ScheduledController, env: Env): Promise<void> {
-    try {
-      await runAgentCron(env, agentDeps(env));
-    } catch (error) {
-      console.error(`DIAGNOSTIC cron agent | ${String(error)}`);
-    }
-    const index = (await readJson<FicheRef[]>(env, INDEX_KEY)) ?? [];
-    const missing = SUJETS.find(s => !index.some(f => f.id === ficheId(s)));
-    const oldest = [...index].sort((a, b) => a.date.localeCompare(b.date))[0];
-    const sujet = missing ?? (oldest && !isFresh(oldest.date) ? oldest.titre : undefined);
-    if (sujet) await learn(env, sujet);
+    await step(env, nightDeps(env));
   },
 } satisfies ExportedHandler<Env>;
